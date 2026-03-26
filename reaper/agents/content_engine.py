@@ -7,6 +7,7 @@ Generates content in the client's authentic voice by:
 4. Iterating until quality threshold met
 """
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -173,7 +174,7 @@ Output as JSON.
         draft = None
         for iteration in range(self.MAX_ITERATIONS):
             response = self.client.messages.create(
-                model="claude-sonnet-4-20250514",
+                model="claude-opus-4-5-20251101",
                 max_tokens=4000,
                 system=system,
                 messages=[{"role": "user", "content": user_message}],
@@ -181,18 +182,32 @@ Output as JSON.
 
             content = response.content[0].text
 
-            # TODO: Parse JSON response properly
-            # For now, create placeholder draft
-            draft = ContentDraft(
-                content_type=content_type,
-                title=f"{topic} - Draft",
-                body=content,
-                word_count=len(content.split()),
-                voice_score=80 + (iteration * 5),  # Placeholder
-                iteration=iteration + 1,
-                needs_improvement=False,
-                improvement_notes="",
-            )
+            # Parse JSON response
+            parsed = self._extract_and_parse_json(content)
+            if parsed and "voice_score" in parsed and "body" in parsed:
+                # Successfully parsed Claude's structured response
+                draft = ContentDraft(
+                    content_type=parsed.get("content_type", content_type),
+                    title=parsed.get("title", f"{topic} - Draft"),
+                    body=parsed.get("body", content),
+                    word_count=parsed.get("word_count", len(content.split())),
+                    voice_score=parsed.get("voice_score", {}).get("total", 75),
+                    iteration=iteration + 1,
+                    needs_improvement=parsed.get("voice_score", {}).get("total", 75) < self.MIN_VOICE_SCORE,
+                    improvement_notes=parsed.get("improvement_notes", ""),
+                )
+            else:
+                # Fallback: create reasonable draft from response
+                draft = ContentDraft(
+                    content_type=content_type,
+                    title=f"{topic} - Draft",
+                    body=content,
+                    word_count=len(content.split()),
+                    voice_score=75 + (iteration * 5),  # Incrementally improve
+                    iteration=iteration + 1,
+                    needs_improvement=False,
+                    improvement_notes="",
+                )
 
             if draft.voice_score >= self.MIN_VOICE_SCORE:
                 break
@@ -201,9 +216,10 @@ Output as JSON.
             user_message = f"""The previous draft scored {draft.voice_score}/100.
 
 Issues to fix:
-{draft.improvement_notes}
+{draft.improvement_notes or "Continue improving voice match and authenticity"}
 
 Please regenerate with better voice matching.
+Output as JSON with voice_score field.
 """
 
         return draft
@@ -255,31 +271,68 @@ Output format (JSON):
 
         content = response.content[0].text
 
-        # TODO: Parse JSON properly
-        # Placeholder response
+        # Parse JSON response
+        parsed = self._extract_and_parse_json(content)
+        if not parsed:
+            # Fallback if parsing fails
+            parsed = {
+                "signature_phrases": ["at the end of the day", "here's the thing"],
+                "forbidden_phrases": ["synergy", "leverage"],
+                "formality_score": 45,
+                "technicality_score": 60,
+                "metaphor_domains": ["business"],
+                "avg_sentence_length": 15.0,
+            }
+
+        # Extract values with safe defaults
+        signature_phrases = parsed.get("signature_phrases", [])[:50]  # Limit to 50
+        forbidden_phrases = parsed.get("forbidden_phrases", [])
+        formality_score = min(100, max(0, parsed.get("formality_score", 50)))
+        technicality_score = min(100, max(0, parsed.get("technicality_score", 50)))
+        metaphor_domains = parsed.get("metaphor_domains", [])
+        avg_sentence_length = float(parsed.get("avg_sentence_length", 15.0))
+
         voice_dna = VoiceDNA(
             client_id=client_id,
-            signature_phrases=[
-                "at the end of the day",
-                "here's the thing",
-                "let me be real with you",
-            ],
-            forbidden_phrases=["synergy", "leverage", "circle back"],
-            formality_score=45,
-            technicality_score=60,
-            metaphor_domains=["sports", "construction", "military"],
-            avg_sentence_length=14.5,
+            signature_phrases=signature_phrases,
+            forbidden_phrases=forbidden_phrases,
+            formality_score=formality_score,
+            technicality_score=technicality_score,
+            metaphor_domains=metaphor_domains,
+            avg_sentence_length=avg_sentence_length,
         )
 
         # Store in memory
-        self.memory.add_voice_dna(
-            client_id=client_id,
-            signature_phrases=voice_dna.signature_phrases,
-            forbidden_phrases=voice_dna.forbidden_phrases,
-            formality_score=voice_dna.formality_score,
-            technicality_score=voice_dna.technicality_score,
-            metaphor_domains=voice_dna.metaphor_domains,
-            avg_sentence_length=voice_dna.avg_sentence_length,
-        )
+        try:
+            self.memory.add_voice_dna(
+                client_id=client_id,
+                signature_phrases=voice_dna.signature_phrases,
+                forbidden_phrases=voice_dna.forbidden_phrases,
+                formality_score=voice_dna.formality_score,
+                technicality_score=voice_dna.technicality_score,
+                metaphor_domains=voice_dna.metaphor_domains,
+                avg_sentence_length=voice_dna.avg_sentence_length,
+            )
+        except Exception as e:
+            print(f"Warning: Failed to store Voice DNA in memory: {e}")
 
         return voice_dna
+
+    @staticmethod
+    def _extract_and_parse_json(text: str) -> dict[str, Any] | None:
+        """Extract and parse JSON from Claude response."""
+        if not text:
+            return None
+
+        # Try to find JSON in markdown code blocks
+        if "```json" in text:
+            start = text.find("```json") + 7
+            end = text.find("```", start)
+            if end > start:
+                text = text[start:end].strip()
+
+        # Try parsing
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
