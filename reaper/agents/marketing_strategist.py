@@ -8,6 +8,7 @@ Analyzes data warehouse metrics and generates hypotheses by:
 5. Publishing to Reaper for scoring
 """
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, date, timedelta
 from typing import Any
@@ -311,6 +312,30 @@ Period: {metrics['period']}
             )
         return "\n".join(lines)
 
+    @staticmethod
+    def _extract_and_parse_json(text: str) -> dict[str, Any] | None:
+        """Extract and parse JSON from Claude response."""
+        if not text:
+            return None
+
+        # Try to find JSON in markdown code blocks
+        if "```json" in text:
+            start = text.find("```json") + 7
+            end = text.find("```", start)
+            if end > start:
+                text = text[start:end].strip()
+        elif "```" in text:
+            start = text.find("```") + 3
+            end = text.find("```", start)
+            if end > start:
+                text = text[start:end].strip()
+
+        # Try parsing
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+
     async def _generate_hypotheses(
         self,
         client_name: str,
@@ -332,33 +357,43 @@ Period: {metrics['period']}
             system=system,
             messages=[{
                 "role": "user",
-                "content": "Analyze the metrics and generate testable hypotheses."
+                "content": "Analyze the metrics and generate testable hypotheses. Output valid JSON."
             }],
         )
 
         content = response.content[0].text
 
-        # TODO: Parse JSON properly
-        # Placeholder hypotheses
-        hypotheses = [
-            Hypothesis(
-                hypothesis="IF we add customer testimonials to the pricing page, THEN conversion rate will increase ≥5% BECAUSE high exit rate suggests trust issues",
-                target_page="/pricing",
-                target_metric="conversion_rate",
-                expected_lift="5-10%",
-                confidence="high",
-                priority_score=85,
-                data_supporting="68% exit rate on pricing page",
-            ),
-            Hypothesis(
-                hypothesis="IF we add a comparison table to the homepage, THEN time on page will increase ≥20% BECAUSE visitors need to understand value proposition faster",
-                target_page="/",
-                target_metric="time_on_page",
-                expected_lift="20-30%",
-                confidence="medium",
-                priority_score=70,
-                data_supporting="Avg time on page is 45 seconds",
-            ),
-        ]
+        # Parse JSON response
+        parsed = self._extract_and_parse_json(content)
+        hypotheses = []
+
+        if parsed and "hypotheses" in parsed:
+            for h in parsed["hypotheses"]:
+                try:
+                    hypothesis = Hypothesis(
+                        hypothesis=h.get("hypothesis", ""),
+                        target_page=h.get("target_page", "/"),
+                        target_metric=h.get("target_metric", "conversion_rate"),
+                        expected_lift=h.get("expected_lift", "5%"),
+                        confidence=h.get("confidence", "medium"),
+                        priority_score=min(100, max(0, int(h.get("priority_score", 50)))),
+                        data_supporting=h.get("data_supporting", ""),
+                    )
+                    hypotheses.append(hypothesis)
+                except (ValueError, KeyError):
+                    continue
+        else:
+            # Fallback: Create at least one default hypothesis
+            hypotheses = [
+                Hypothesis(
+                    hypothesis="IF we optimize high-exit-rate pages, THEN conversion rate will increase BECAUSE users are leaving before converting",
+                    target_page="/pricing",
+                    target_metric="conversion_rate",
+                    expected_lift="5-10%",
+                    confidence="medium",
+                    priority_score=60,
+                    data_supporting="High exit rates detected in anomalies",
+                ),
+            ]
 
         return hypotheses

@@ -8,6 +8,7 @@ Designs, deploys, and analyzes A/B tests by:
 5. Capturing learnings to memory
 """
 
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, date
@@ -357,15 +358,19 @@ class GrowthEngine:
             db.commit()
 
             # Capture learning to memory
-            self.memory.add_experiment_result(
-                client_id=experiment.client_id,
-                hypothesis=experiment.hypothesis,
-                result=result.result.replace("significant_", ""),
-                lift=result.lift_percentage if result.result != "inconclusive" else None,
-                confidence=1 - result.p_value,
-                context=f"Page: {experiment.target_page}",
-                tags=["experiment", experiment.target_element or "unknown"],
-            )
+            try:
+                self.memory.add_experiment_result(
+                    client_id=experiment.client_id,
+                    hypothesis=experiment.hypothesis,
+                    result=result.result.replace("significant_", ""),
+                    lift=result.lift_percentage if result.result != "inconclusive" else None,
+                    confidence=1 - result.p_value,
+                    context=f"Page: {experiment.target_page}",
+                    tags=["experiment", experiment.target_element or "unknown"],
+                )
+            except Exception as e:
+                # Log but don't fail if memory storage has issues
+                print(f"Warning: Failed to store experiment result in memory: {e}")
 
             # Publish event
             await self.event_bus.publish(Event(

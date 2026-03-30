@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, date
 from typing import Any
 
+import json
 import anthropic
 
 from reaper.core.config import settings
@@ -228,24 +229,30 @@ Provide your analysis and scores in JSON format.
             messages=[{"role": "user", "content": user_message}],
         )
 
-        # Parse response (in production, use proper JSON parsing)
+        # Parse response
         content = response.content[0].text
-        # TODO: Parse JSON from response
 
-        # For now, return placeholder scores
-        scores = {
-            "hypothesis_clarity": 15,
-            "data_quality": 14,
-            "resource_feasibility": 16,
-            "risk_assessment": 15,
-            "strategic_fit": 14,
-        }
-        total = sum(scores.values())
+        # Extract JSON from response (Claude might include markdown code blocks)
+        scores = self._extract_and_parse_json(content)
+        if not scores or "scores" not in scores:
+            # Fallback to reasonable default if parsing fails
+            scores = {
+                "scores": {
+                    "hypothesis_clarity": 12,
+                    "data_quality": 11,
+                    "resource_feasibility": 13,
+                    "risk_assessment": 12,
+                    "strategic_fit": 11,
+                }
+            }
+
+        score_values = scores["scores"]
+        total = sum(score_values.values())
 
         return ScoredHypothesis(
             experiment_id=experiment.id,
             hypothesis=experiment.hypothesis,
-            scores=scores,
+            scores=score_values,
             total_score=total,
             historical_precedent=historical_context,
             recommendation="APPROVE" if total >= 70 else "MODIFY" if total >= 50 else "REJECT",
@@ -379,3 +386,26 @@ Conversion rate improvement of 5-10% with 85% confidence.
 
             db.commit()
             return True
+
+    @staticmethod
+    def _extract_and_parse_json(text: str) -> dict[str, Any] | None:
+        """
+        Extract and parse JSON from Claude response.
+
+        Handles markdown code blocks and raw JSON.
+        """
+        if not text:
+            return None
+
+        # Try to find JSON in markdown code blocks
+        if "```json" in text:
+            start = text.find("```json") + 7
+            end = text.find("```", start)
+            if end > start:
+                text = text[start:end].strip()
+
+        # Try parsing
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
